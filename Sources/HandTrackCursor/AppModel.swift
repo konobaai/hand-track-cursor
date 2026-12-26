@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import GestureCore
 import Observation
@@ -12,6 +13,8 @@ final class AppModel {
     }
 
     private static let settingsKey = "settings"
+    private static let calibratedKey = "calibrated"
+    static var hasCalibrated: Bool { UserDefaults.standard.bool(forKey: calibratedKey) }
 
     private(set) var camera = CameraState.starting
     private(set) var hand: Hand?
@@ -21,7 +24,13 @@ final class AppModel {
     private(set) var latency = 0.0
     private(set) var trackingError: String?
 
+    /// While on, gestures drive the real Mac. The practice pad always works.
     private(set) var isOn = false
+    private(set) var isDictating = false
+    /// Something the user has to fix, in plain words.
+    private(set) var problem: String?
+    /// Set while the calibration steps are running.
+    private(set) var calibrator: Calibrator?
     private(set) var triggers: [Pose: Int] = [:]
     private(set) var clicks = 0
     private(set) var doubleClicks = 0
@@ -45,6 +54,8 @@ final class AppModel {
     @ObservationIgnored private var recognizer: GestureRecognizer
     @ObservationIgnored private var lastTime: Double?
     @ObservationIgnored private var nextLogID = 0
+    @ObservationIgnored private let mac = MacControl()
+    @ObservationIgnored private let dictation = Dictation()
 
     init() {
         let saved = UserDefaults.standard.string(forKey: Self.settingsKey)
@@ -72,6 +83,46 @@ final class AppModel {
         }
     }
 
+    func setOn(_ on: Bool) {
+        if on, !MacControl.isAllowed(askUser: true) {
+            problem = "Allow Hand Track Cursor in System Settings > Privacy & Security > Accessibility, then start again."
+            return
+        }
+        problem = nil
+        isOn = on
+        if !on { dictation.stop() }
+        add(on ? "Control started" : "Control stopped")
+    }
+
+    func startCalibration() {
+        if isOn { setOn(false) }
+        let screen = NSScreen.main?.frame.size ?? CGSize(width: 16, height: 10)
+        calibrator = Calibrator(settings: settings, screenRatio: screen.height / screen.width)
+    }
+
+    func cancelCalibration() { calibrator = nil }
+
+    private func toggleDictation() {
+        guard !isDictating else { return dictation.stop() }
+        isDictating = true
+        problem = nil
+        Task {
+            var isFirst = true
+            do {
+                try await dictation.run {
+                    add("Dictation listening")
+                } onText: { text in
+                    mac.type(isFirst || text.first?.isWhitespace == true ? text : " " + text)
+                    isFirst = false
+                }
+            } catch {
+                problem = error.localizedDescription
+            }
+            isDictating = false
+            add("Dictation stopped")
+        }
+    }
+
     func resetCounts() {
         triggers = [:]
         clicks = 0
@@ -92,22 +143,36 @@ final class AppModel {
         hand = frame.hand
         trackingError = frame.error
 
-        for event in recognizer.update(frame.hand, at: frame.time) { handle(event) }
+        let events = recognizer.update(frame.hand, at: frame.time)
         reading = recognizer.reading
+
+        guard calibrator == nil else {
+            calibrator?.update(frame.hand)
+            if let done = calibrator, done.step == .done {
+                settings = done.settings
+                UserDefaults.standard.set(true, forKey: Self.calibratedKey)
+                calibrator = nil
+                add("Calibration saved")
+            }
+            return
+        }
+        for event in events { handle(event) }
     }
 
     private func handle(_ event: GestureEvent) {
         if case .held(let pose) = event { triggers[pose, default: 0] += 1 }
         switch event {
         case .held(.fullHand):
-            isOn.toggle()
-            add(isOn ? "Full hand: start" : "Full hand: stop")
-        case .held(.cheese): add("Cheese: dictation")
+            setOn(!isOn)
+        case .held(.cheese):
+            add("Cheese: dictation")
+            if isOn { toggleDictation() }
         case .held(.point): add("Point: cursor")
         case .held(.threeFingers): add("Three fingers: scroll")
         case .held: break
         case .tap(let count):
             lastTap = count
+            if isOn { mac.click(count: count) }
             if count == 2 {
                 // The first tap was already counted as a click.
                 clicks -= 1
@@ -119,9 +184,11 @@ final class AppModel {
             }
         case .pointed(let dx, let dy):
             // The camera sees you unmirrored, so flip x; screen y points down.
+            if isOn { mac.move(dx: -dx * settings.cursorSpeed, dy: -dy * settings.cursorSpeed) }
             dot.x = min(max(dot.x - dx * settings.cursorSpeed, 0), 1)
             dot.y = min(max(dot.y - dy * settings.cursorSpeed * 1.6, 0), 1)
         case .scrolled(let dx, let dy):
+            if isOn { mac.scroll(dx: -dx * settings.scrollSpeed, dy: -dy * settings.scrollSpeed) }
             page.x -= dx * settings.scrollSpeed
             page.y -= dy * settings.scrollSpeed
         }

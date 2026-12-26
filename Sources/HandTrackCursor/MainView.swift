@@ -2,21 +2,55 @@ import GestureCore
 import SwiftUI
 
 struct MainView: View {
-    @State private var model = AppModel()
+    enum Tab { case calibrate, tune }
+
+    @Bindable var model: AppModel
+    @State var tab = AppModel.hasCalibrated ? Tab.tune : .calibrate
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 12) {
+            VStack(spacing: Kit.Space.large) {
                 cameraArea
-                gestureLights
-                testPad
+                gestureTiles
+                practicePad
             }
-            .padding()
+            .padding(Kit.Space.large)
             Divider()
-            sidebar.frame(width: 340)
+            VStack(spacing: 0) {
+                controlBar
+                Picker("View", selection: $tab) {
+                    Text("Calibrate").tag(Tab.calibrate)
+                    Text("Tune").tag(Tab.tune)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, Kit.Space.large)
+                switch tab {
+                case .calibrate: CalibrateView(model: model)
+                case .tune: TuneView(model: model)
+                }
+            }
+            .frame(width: 340)
         }
-        .frame(minWidth: 960, minHeight: 720)
-        .task { await model.start() }
+        .frame(minWidth: 1040, minHeight: 720)
+        .font(Kit.body)
+        .tint(Kit.basil)
+        .onDisappear { model.cancelCalibration() }
+    }
+
+    private var controlBar: some View {
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            HStack {
+                Text(model.isDictating ? "Dictating" : model.isOn ? "Control is on" : "Control is off").font(Kit.title)
+                Spacer()
+                Button(model.isOn ? "Stop" : "Start") { model.setOn(!model.isOn) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.calibrator != nil)
+            }
+            Text("Or hold up a full hand, palm to the camera.").font(Kit.note).foregroundStyle(.secondary)
+            if let problem = model.problem { ProblemNote(text: problem) }
+        }
+        .padding(Kit.Space.large)
     }
 
     @ViewBuilder private var cameraArea: some View {
@@ -34,32 +68,21 @@ struct MainView: View {
         }
     }
 
-    /// Lit while the camera sees the gesture; the count goes up once it is held long enough.
-    private var gestureLights: some View {
-        HStack(spacing: 8) {
-            light("Full hand", .fullHand, count: model.triggers[.fullHand, default: 0])
-            light("Point", .point, count: model.triggers[.point, default: 0])
-            light("Pinch", .pinch, count: model.clicks + model.doubleClicks)
-            light("Cheese", .cheese, count: model.triggers[.cheese, default: 0])
-            light("Three fingers", .threeFingers, count: model.triggers[.threeFingers, default: 0])
+    private var gestureTiles: some View {
+        HStack(spacing: Kit.Space.medium) {
+            tile("Full hand", "Start or stop", .fullHand, model.triggers[.fullHand, default: 0])
+            tile("Point", "Move cursor", .point, model.triggers[.point, default: 0])
+            tile("Pinch", "Click, hold to drag", .pinch, model.clicks + model.doubleClicks)
+            tile("Three fingers", "Scroll", .threeFingers, model.triggers[.threeFingers, default: 0])
+            tile("Cheese", "Dictate", .cheese, model.triggers[.cheese, default: 0])
         }
     }
 
-    private func light(_ name: String, _ pose: Pose, count: Int) -> some View {
-        let isSeen = model.reading.pose == pose
-        return VStack(spacing: 2) {
-            Label(name, systemImage: isSeen ? "checkmark.circle.fill" : "circle").font(.headline)
-            Text("Triggered \(count)×").font(.callout).monospacedDigit()
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .foregroundStyle(isSeen ? Color.black : .primary)
-        .background(isSeen ? AnyShapeStyle(.green) : AnyShapeStyle(.quaternary.opacity(0.5)), in: .rect(cornerRadius: 10))
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(isSeen ? "Seen now" : "Not seen")
+    private func tile(_ name: String, _ action: String, _ pose: Pose, _ count: Int) -> some View {
+        GestureTile(name: name, action: action, count: count, isSeen: model.reading.pose == pose)
     }
 
-    private var testPad: some View {
+    private var practicePad: some View {
         GeometryReader { area in
             Canvas { context, size in
                 let gap: CGFloat = 40
@@ -73,50 +96,112 @@ struct MainView: View {
                 context.stroke(lines, with: .color(.secondary.opacity(0.3)))
             }
             Circle()
-                .fill(model.reading.pose == .pinch ? Color.yellow : .accentColor)
+                .fill(model.reading.pose == .pinch ? Kit.yolk : Kit.basil)
                 .frame(width: 18, height: 18)
                 .position(x: model.dot.x * area.size.width, y: model.dot.y * area.size.height)
         }
-        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
+        .background(Kit.surface)
+        .clipShape(.rect(cornerRadius: Kit.corner))
         .overlay(alignment: .topLeading) {
-            Text("Test pad: point to move the dot, hold a pinch to drag the page.")
-                .font(.callout).foregroundStyle(.secondary).padding(10)
+            Text("Practice here: point to move the dot, hold a pinch to drag the page.")
+                .font(Kit.note).foregroundStyle(.secondary).padding(Kit.Space.medium)
         }
         .overlay(alignment: .bottom) {
-            HStack(spacing: 24) {
+            HStack(spacing: Kit.Space.large) {
                 Text("Clicks: \(model.clicks)").bold(model.lastTap == 1)
                 Text("Double clicks: \(model.doubleClicks)").bold(model.lastTap == 2)
                 Button("Reset", action: model.resetCounts)
             }
-            .monospacedDigit().padding(10)
+            .monospacedDigit().padding(Kit.Space.medium)
         }
-        .frame(height: 220)
+        .frame(height: 200)
+    }
+}
+
+struct CalibrateView: View {
+    let model: AppModel
+
+    private static let steps: [(Calibrator.Step, String, String)] = [
+        (.fullHand, "Show your full hand", "Palm to the camera, all fingers up. Sit where you normally eat."),
+        (.pinch, "Pinch and hold", "Touch your thumb to your index finger."),
+        (.reach, "Point and sweep", "With only your index finger up, circle as far as feels comfortable, left to right and up to down."),
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Kit.Space.large) {
+                ForEach(Self.steps, id: \.0) { step, title, detail in
+                    row(step, title, detail)
+                }
+                if model.calibrator == nil {
+                    Button(AppModel.hasCalibrated ? "Calibrate again" : "Start calibration", action: model.startCalibration)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                    if AppModel.hasCalibrated {
+                        Label("Calibration saved. Fine-tune it in Tune.", systemImage: "checkmark.circle.fill")
+                            .font(Kit.note).foregroundStyle(Kit.basil)
+                    }
+                } else {
+                    Button("Cancel", action: model.cancelCalibration).controlSize(.large)
+                }
+            }
+            .padding(Kit.Space.large)
+        }
+        .frame(maxHeight: .infinity)
     }
 
-    private var sidebar: some View {
+    private func row(_ step: Calibrator.Step, _ title: String, _ detail: String) -> some View {
+        let current = model.calibrator?.step
+        let isNow = current == step
+        let isDone = current.map { $0.rawValue > step.rawValue } ?? false
+        return HStack(alignment: .top, spacing: Kit.Space.medium) {
+            Image(systemName: isDone ? "checkmark.circle.fill" : "\(step.rawValue + 1).circle")
+                .font(Kit.title).foregroundStyle(Kit.basil)
+                .accessibilityLabel(isDone ? "Done" : "Step \(step.rawValue + 1)")
+            VStack(alignment: .leading, spacing: Kit.Space.small) {
+                Text(title).font(Kit.heading)
+                Text(detail).font(Kit.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if isNow { ProgressView(value: model.calibrator?.progress ?? 0) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Kit.Space.medium)
+        .background(isNow ? Kit.surface : .clear, in: .rect(cornerRadius: Kit.corner))
+    }
+}
+
+struct TuneView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
         Form {
-            Section("Now") {
-                LabeledContent("Gesture") { Text(poseName).font(.title3.bold()) }
-                LabeledContent("Control", value: model.isOn ? "On" : "Off")
+            Section("Movement") {
+                slider("Cursor speed", \.cursorSpeed, 0.1...1.5)
+                slider("Scroll speed", \.scrollSpeed, 0.2...3)
+                slider("Steadiness", \.steadiness, 0...1)
+            }
+            Section("Pinch") {
+                slider("Pinch closes below", \.pinchClose, 0.1...0.6)
+                slider("Pinch opens above", \.pinchOpen, 0.1...0.9)
+                slider("Longest click pinch", \.tapLength, 0.1...0.8, "s")
+                slider("Double click gap", \.tapGap, 0.1...1, "s")
+                slider("Click movement allowed", \.tapMovement, 0.05...0.6)
+            }
+            Section("Hand shapes") {
+                slider("Finger straightness", \.fingerStraight, 0.9...1.4)
+                slider("Full hand hold", \.palmHold, 0.2...2, "s")
+                slider("Other gesture hold", \.poseHold, 0.1...1, "s")
+                Toggle("Full hand needs palm to camera", isOn: $model.settings.requirePalm)
+            }
+            Section {
+                Button("Restore defaults") { model.settings = GestureSettings() }
+            }
+            Section("Camera") {
                 LabeledContent("Fingers up", value: fingersUp)
                 LabeledContent("Palm", value: palm)
                 LabeledContent("Pinch distance", value: model.reading.pinchRatio.map { Double($0).formatted(.number.precision(.fractionLength(2))) } ?? "–")
                 LabeledContent("Speed", value: "\(Int(model.fps)) fps, \(Int(model.latency * 1000)) ms delay")
-                if let error = model.trackingError {
-                    Text(error).foregroundStyle(.red)
-                }
-            }
-            Section("Tuning") {
-                slider("Pinch closes below", \.pinchClose, 0.1...0.6)
-                slider("Pinch opens above", \.pinchOpen, 0.1...0.9)
-                slider("Finger straightness", \.fingerStraight, 0.9...1.4)
-                slider("Longest click pinch", \.tapLength, 0.1...0.8, "s")
-                slider("Double click gap", \.tapGap, 0.1...1, "s")
-                slider("Click movement allowed", \.tapMovement, 0.05...0.6)
-                slider("Full hand hold", \.palmHold, 0.2...2, "s")
-                slider("Other gesture hold", \.poseHold, 0.1...1, "s")
-                Toggle("Full hand needs palm to camera", isOn: $model.settings.requirePalm)
-                Button("Restore defaults") { model.settings = GestureSettings() }
+                if let error = model.trackingError { ProblemNote(text: error) }
             }
             Section("Events") {
                 if model.log.isEmpty { Text("None yet").foregroundStyle(.secondary) }
@@ -128,23 +213,11 @@ struct MainView: View {
 
     private func slider(_ title: String, _ key: WritableKeyPath<GestureSettings, Double>,
                         _ range: ClosedRange<Double>, _ unit: String = "") -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
             LabeledContent(title, value: model.settings[keyPath: key].formatted(.number.precision(.fractionLength(2))) + unit)
             Slider(value: Binding(get: { model.settings[keyPath: key] },
                                   set: { model.settings[keyPath: key] = $0 }), in: range) { Text(title) }
                 .labelsHidden()
-        }
-    }
-
-    private var poseName: String {
-        guard model.hand != nil else { return "No hand" }
-        return switch model.reading.pose {
-        case .none: "None"
-        case .fullHand: "Full hand"
-        case .point: "Point"
-        case .cheese: "Cheese"
-        case .threeFingers: "Three fingers"
-        case .pinch: "Pinch"
         }
     }
 
