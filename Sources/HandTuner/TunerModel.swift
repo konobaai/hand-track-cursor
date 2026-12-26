@@ -22,6 +22,7 @@ final class TunerModel {
     private(set) var trackingError: String?
 
     private(set) var isOn = false
+    private(set) var triggers: [Pose: Int] = [:]
     private(set) var clicks = 0
     private(set) var doubleClicks = 0
     private(set) var lastTap = 0
@@ -70,6 +71,7 @@ final class TunerModel {
     }
 
     func resetCounts() {
+        triggers = [:]
         clicks = 0
         doubleClicks = 0
         lastTap = 0
@@ -92,6 +94,7 @@ final class TunerModel {
     }
 
     private func handle(_ event: GestureEvent) {
+        if case .held(let pose) = event { triggers[pose, default: 0] += 1 }
         switch event {
         case .held(.fullHand):
             isOn.toggle()

@@ -8,6 +8,7 @@ struct TunerView: View {
         HStack(spacing: 0) {
             VStack(spacing: 12) {
                 cameraArea
+                gestureLights
                 testPad
             }
             .padding()
@@ -31,6 +32,30 @@ struct TunerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+
+    /// Lit while the camera sees the gesture; the count goes up once it is held long enough.
+    private var gestureLights: some View {
+        HStack(spacing: 8) {
+            light("Full hand", .fullHand, count: model.triggers[.fullHand, default: 0])
+            light("Pinch", .pinch, count: model.clicks + model.doubleClicks)
+            light("Cheese", .cheese, count: model.triggers[.cheese, default: 0])
+            light("Three fingers", .threeFingers, count: model.triggers[.threeFingers, default: 0])
+        }
+    }
+
+    private func light(_ name: String, _ pose: Pose, count: Int) -> some View {
+        let isSeen = model.reading.pose == pose
+        return VStack(spacing: 2) {
+            Label(name, systemImage: isSeen ? "checkmark.circle.fill" : "circle").font(.headline)
+            Text("Triggered \(count)×").font(.callout).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .foregroundStyle(isSeen ? Color.black : .primary)
+        .background(isSeen ? AnyShapeStyle(.green) : AnyShapeStyle(.quaternary.opacity(0.5)), in: .rect(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isSeen ? "Seen now" : "Not seen")
     }
 
     private var testPad: some View {
