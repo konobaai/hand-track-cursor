@@ -11,19 +11,27 @@ public struct GestureSettings: Codable, Equatable, Sendable {
     public var tapGap = 0.40
     public var tapMovement = 0.15
     public var requirePalm = true
+    /// Screen widths the cursor travels per hand size moved.
+    public var cursorSpeed = 0.4
+    /// Screen heights the page travels per hand size moved.
+    public var scrollSpeed = 0.8
+    /// 0 follows the hand exactly, 1 is smoothest but lags most.
+    public var steadiness = 0.6
 
     public init() {}
 }
 
-public enum Pose: Sendable { case none, fullHand, cheese, threeFingers, pinch }
+public enum Pose: Sendable { case none, fullHand, point, cheese, threeFingers, pinch }
 
 public enum GestureEvent: Equatable, Sendable {
     /// Fires once per hold; the pose must be dropped before it can fire again.
     case held(Pose)
     /// `count` is 1 for a single tap, 2 when a second tap follows quickly.
     case tap(count: Int)
-    /// Movement while pinched, in hand sizes.
-    case moved(dx: CGFloat, dy: CGFloat)
+    /// Index finger movement, in hand sizes, y up.
+    case pointed(dx: CGFloat, dy: CGFloat)
+    /// How far to push the page, in hand sizes, y up.
+    case scrolled(dx: CGFloat, dy: CGFloat)
 }
 
 /// What one frame shows.
@@ -43,8 +51,7 @@ public struct HandReading: Equatable, Sendable {
         guard let size = hand.size else { return }
 
         func straight(_ tip: HandJoint, _ pip: HandJoint) -> Bool {
-            guard let t = hand.distance(.wrist, tip), let p = hand.distance(.wrist, pip) else { return false }
-            return t > p * settings.fingerStraight
+            hand.straightness(tip, pip).map { $0 > settings.fingerStraight } ?? false
         }
         index = straight(.indexTip, .indexPIP)
         middle = straight(.middleTip, .middlePIP)
@@ -68,6 +75,7 @@ public struct HandReading: Equatable, Sendable {
         switch (index, middle, ring, little) {
         case (true, true, true, true) where thumb && (palmFacing == true || !settings.requirePalm):
             pose = .fullHand
+        case (true, false, false, false): pose = .point
         case (true, true, false, false): pose = .cheese
         case (true, true, true, false): pose = .threeFingers
         default: pose = .none
@@ -79,6 +87,12 @@ extension Hand {
     /// Wrist to middle knuckle, so gestures work at any distance from the camera.
     var size: CGFloat? {
         distance(.wrist, .middleMCP).flatMap { $0 > 0.01 ? $0 : nil }
+    }
+
+    /// About 1.3 for a straight finger, below 1 for a curled one.
+    func straightness(_ tip: HandJoint, _ pip: HandJoint) -> CGFloat? {
+        guard let t = distance(.wrist, tip), let p = distance(.wrist, pip), p > 0 else { return nil }
+        return t / p
     }
 
     /// Nil when the camera can't tell which hand it is.
@@ -104,7 +118,7 @@ public struct GestureRecognizer: Sendable {
     private struct Pinch {
         var start: Double
         var origin: CGPoint
-        var last: CGPoint
+        var filter = PointFilter()
         var dragging = false
     }
 
@@ -114,6 +128,12 @@ public struct GestureRecognizer: Sendable {
     private var pinch: Pinch?
     private var pinchSeen = 0.0
     private var lastTapEnd: Double?
+
+    private var pointer = PointFilter()
+    private var pointerSeen = 0.0
+
+    private var scrollOrigin: CGFloat?
+    private var lastUpdate = 0.0
 
     private var pose = Pose.none
     private var poseSince = 0.0
@@ -126,7 +146,9 @@ public struct GestureRecognizer: Sendable {
 
     public mutating func update(_ hand: Hand?, at time: Double) -> [GestureEvent] {
         reading = hand.map { HandReading($0, settings: settings, wasPinching: isPinching) } ?? HandReading()
-        return updatePinch(hand, at: time) + updateHold(at: time)
+        defer { lastUpdate = time }
+        return updatePinch(hand, at: time) + updatePointer(hand, at: time)
+            + updateHold(at: time) + updateThreeFingers(hand, at: time)
     }
 
     private mutating func updatePinch(_ hand: Hand?, at time: Double) -> [GestureEvent] {
@@ -153,7 +175,7 @@ public struct GestureRecognizer: Sendable {
         }
 
         guard var current = pinch else {
-            pinch = Pinch(start: time, origin: point, last: point)
+            pinch = Pinch(start: time, origin: point)
             return []
         }
         defer { pinch = current }
@@ -161,12 +183,42 @@ public struct GestureRecognizer: Sendable {
             // Hold still until this is clearly not a tap, so clicks land where you aimed.
             let travelled = hypot(point.x - current.origin.x, point.y - current.origin.y) / size
             current.dragging = travelled > settings.tapMovement || time - current.start > settings.tapLength
-            current.last = point
             return []
         }
-        let move = GestureEvent.moved(dx: (point.x - current.last.x) / size, dy: (point.y - current.last.y) / size)
-        current.last = point
-        return [move]
+        let move = current.filter.move(to: point, size: size, at: time, steadiness: settings.steadiness)
+        return [.scrolled(dx: move.x, dy: move.y)]
+    }
+
+    private mutating func updatePointer(_ hand: Hand?, at time: Double) -> [GestureEvent] {
+        // The knuckle stays put while the fingertip bends into a pinch, so clicks don't slip.
+        guard let hand, let size = hand.size, reading.pose == .point, let knuckle = hand.points[.indexMCP] else {
+            if time - pointerSeen > Self.dropout { pointer = PointFilter() }
+            return []
+        }
+        pointerSeen = time
+        let move = pointer.move(to: knuckle, size: size, at: time, steadiness: settings.steadiness)
+        // Freeze as the thumb closes in: a click is probably coming.
+        if let ratio = reading.pinchRatio, ratio < settings.pinchOpen { return [] }
+        return [.pointed(dx: move.x, dy: move.y)]
+    }
+
+    /// Works like a joystick: raise the hand to scroll up, lower it to scroll down.
+    private mutating func updateThreeFingers(_ hand: Hand?, at time: Double) -> [GestureEvent] {
+        guard pose == .threeFingers, poseFired else {
+            scrollOrigin = nil
+            return []
+        }
+        guard reading.pose == .threeFingers, let hand, let size = hand.size,
+              let y = hand.points[.middleMCP]?.y else { return [] }
+        guard let origin = scrollOrigin else {
+            scrollOrigin = y
+            return []
+        }
+        let offset = (y - origin) / size
+        let deadZone = 0.15
+        guard abs(offset) > deadZone else { return [] }
+        let push = (abs(offset) - deadZone) * (offset > 0 ? 1 : -1)
+        return [.scrolled(dx: 0, dy: -push * 3 * (time - lastUpdate))]
     }
 
     private mutating func updateHold(at time: Double) -> [GestureEvent] {

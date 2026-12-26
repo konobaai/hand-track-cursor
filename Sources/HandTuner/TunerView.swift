@@ -38,6 +38,7 @@ struct TunerView: View {
     private var gestureLights: some View {
         HStack(spacing: 8) {
             light("Full hand", .fullHand, count: model.triggers[.fullHand, default: 0])
+            light("Point", .point, count: model.triggers[.point, default: 0])
             light("Pinch", .pinch, count: model.clicks + model.doubleClicks)
             light("Cheese", .cheese, count: model.triggers[.cheese, default: 0])
             light("Three fingers", .threeFingers, count: model.triggers[.threeFingers, default: 0])
@@ -60,6 +61,17 @@ struct TunerView: View {
 
     private var testPad: some View {
         GeometryReader { area in
+            Canvas { context, size in
+                let gap: CGFloat = 40
+                var lines = Path()
+                for x in stride(from: (model.page.x * size.height).truncatingRemainder(dividingBy: gap), to: size.width, by: gap) {
+                    lines.move(to: CGPoint(x: x, y: 0)); lines.addLine(to: CGPoint(x: x, y: size.height))
+                }
+                for y in stride(from: (model.page.y * size.height).truncatingRemainder(dividingBy: gap), to: size.height, by: gap) {
+                    lines.move(to: CGPoint(x: 0, y: y)); lines.addLine(to: CGPoint(x: size.width, y: y))
+                }
+                context.stroke(lines, with: .color(.secondary.opacity(0.3)))
+            }
             Circle()
                 .fill(model.reading.pose == .pinch ? Color.yellow : .accentColor)
                 .frame(width: 18, height: 18)
@@ -67,7 +79,7 @@ struct TunerView: View {
         }
         .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
         .overlay(alignment: .topLeading) {
-            Text("Test pad: pinch and move to drag the dot. Your real cursor is not touched.")
+            Text("Test pad: point to move the dot, hold a pinch to drag the page.")
                 .font(.callout).foregroundStyle(.secondary).padding(10)
         }
         .overlay(alignment: .bottom) {
@@ -129,6 +141,7 @@ struct TunerView: View {
         return switch model.reading.pose {
         case .none: "None"
         case .fullHand: "Full hand"
+        case .point: "Point"
         case .cheese: "Cheese"
         case .threeFingers: "Three fingers"
         case .pinch: "Pinch"

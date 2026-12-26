@@ -27,6 +27,8 @@ final class TunerModel {
     private(set) var doubleClicks = 0
     private(set) var lastTap = 0
     private(set) var dot = CGPoint(x: 0.5, y: 0.5)
+    /// How far the practice page has been dragged, in pad heights.
+    private(set) var page = CGPoint.zero
     private(set) var log: [LogEntry] = []
 
     var settings: GestureSettings {
@@ -76,6 +78,7 @@ final class TunerModel {
         doubleClicks = 0
         lastTap = 0
         dot = CGPoint(x: 0.5, y: 0.5)
+        page = .zero
         log = []
     }
 
@@ -100,6 +103,7 @@ final class TunerModel {
             isOn.toggle()
             add(isOn ? "Full hand: start" : "Full hand: stop")
         case .held(.cheese): add("Cheese: dictation")
+        case .held(.point): add("Point: cursor")
         case .held(.threeFingers): add("Three fingers: scroll")
         case .held: break
         case .tap(let count):
@@ -113,10 +117,13 @@ final class TunerModel {
                 clicks += 1
                 add("1 pinch: click")
             }
-        case .moved(let dx, let dy):
+        case .pointed(let dx, let dy):
             // The camera sees you unmirrored, so flip x; screen y points down.
-            dot.x = min(max(dot.x - dx * 0.4, 0), 1)
-            dot.y = min(max(dot.y - dy * 0.6, 0), 1)
+            dot.x = min(max(dot.x - dx * settings.cursorSpeed, 0), 1)
+            dot.y = min(max(dot.y - dy * settings.cursorSpeed * 1.6, 0), 1)
+        case .scrolled(let dx, let dy):
+            page.x -= dx * settings.scrollSpeed
+            page.y -= dy * settings.scrollSpeed
         }
     }
 

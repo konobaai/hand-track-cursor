@@ -44,7 +44,8 @@ private func play(_ steps: [(Hand?, Double)]) -> [GestureEvent] {
             frame += 1
         }
     }
-    return events
+    // Holding a point only lights the indicator; these tests check what moves and clicks.
+    return events.filter { $0 != .held(.point) }
 }
 
 private let open = makeHand([0, 1, 2, 3, 4])
@@ -56,6 +57,7 @@ private let released = makeHand([1, 2, 3])
         let up = Set((0..<5).filter { bits & (1 << $0) != 0 })
         let expected: Pose = switch up.subtracting([0]) {
         case [1, 2, 3, 4] where up.contains(0): .fullHand
+        case [1]: .point
         case [1, 2]: .cheese
         case [1, 2, 3]: .threeFingers
         default: .none
@@ -102,16 +104,57 @@ private let released = makeHand([1, 2, 3])
     #expect(!events.contains { if case .tap = $0 { true } else { false } })
 }
 
-@Test func movingPinchDragsInsteadOfTapping() {
-    let steps = (0..<8).map { i in
-        (Optional(makeHand([2, 3, 4], pinched: true, at: CGPoint(x: Double(i) * 0.1, y: 0))), 1.0 / 30)
-    }
-    let events = play(steps + [(released, 0.1)])
-    #expect(!events.isEmpty)
+/// Total movement, or nil if any event is not of the wanted kind.
+private func total(_ events: [GestureEvent], scroll: Bool) -> CGPoint? {
+    var sum = CGPoint.zero
     for event in events {
-        guard case .moved(let dx, let dy) = event else { Issue.record("unexpected \(event)"); continue }
-        #expect(abs(dx - 0.1) < 0.001 && abs(dy) < 0.001)
+        switch event {
+        case .scrolled(let dx, let dy) where scroll: sum.x += dx; sum.y += dy
+        case .pointed(let dx, let dy) where !scroll: sum.x += dx; sum.y += dy
+        default: return nil
+        }
     }
+    return sum
+}
+
+private func sweep(_ steps: Int, _ make: (CGPoint) -> Hand) -> [(Hand?, Double)] {
+    (0..<steps).map { (make(CGPoint(x: Double($0) * 0.1, y: 0)), 1.0 / 30) }
+}
+
+@Test func heldPinchScrollsAndNeverClicks() throws {
+    let events = play(sweep(20) { makeHand([2, 3, 4], pinched: true, at: $0) } + [(released, 0.1)])
+    let moved = try #require(total(events, scroll: true))
+    #expect(moved.x > 1 && moved.x < 2 && abs(moved.y) < 0.001)
+}
+
+@Test func pointingMovesTheCursorOnly() throws {
+    let moved = try #require(total(play(sweep(20) { makeHand([1], at: $0) }), scroll: false))
+    #expect(moved.x > 1.4 && moved.x < 2 && abs(moved.y) < 0.001)
+}
+
+@Test func cursorFreezesAsThePinchCloses() {
+    let events = play(sweep(20) { offset in
+        var hand = makeHand([1], at: offset)
+        let tip = hand.points[.indexTip]!
+        hand.points[.thumbTip] = CGPoint(x: tip.x + 0.3 * 0.25, y: tip.y)
+        return hand
+    })
+    #expect(events.isEmpty)
+}
+
+@Test func raisedThreeFingersScrollUp() throws {
+    let raised = makeHand([1, 2, 3], at: CGPoint(x: 0, y: 1))
+    let events = play([(released, 0.5), (raised, 1)]).filter { $0 != .held(.threeFingers) }
+    let moved = try #require(total(events, scroll: true))
+    #expect(moved.y < -1 && moved.x == 0)
+}
+
+@Test func smoothingCalmsAJitteryHand() {
+    let jitter = (0..<60).map { i in
+        (Optional(makeHand([1], at: CGPoint(x: i % 2 == 0 ? 0.02 : 0, y: 0))), 1.0 / 30)
+    }
+    let largest = play(jitter).map { if case .pointed(let dx, _) = $0 { abs(dx) } else { 1 } }.max() ?? 1
+    #expect(largest < 0.012)
 }
 
 @Test func losingTheHandMidPinchIsNotATap() {
