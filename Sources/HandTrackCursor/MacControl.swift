@@ -3,7 +3,6 @@ import AppKit
 /// Moves the real cursor, clicks, scrolls and types. Needs the Accessibility permission.
 @MainActor
 final class MacControl {
-    private var cursor = CGPoint.zero
     private var scrollRest = CGPoint.zero
 
     static func isAllowed(askUser: Bool) -> Bool {
@@ -11,20 +10,11 @@ final class MacControl {
         AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": askUser] as CFDictionary)
     }
 
-    /// Movement in screen widths, y down.
-    func move(dx: CGFloat, dy: CGFloat) {
-        let actual = CGEvent(source: nil)?.location ?? cursor
-        // Keep our own fractional position unless the mouse or trackpad moved the cursor.
-        if hypot(actual.x - cursor.x, actual.y - cursor.y) > 2 { cursor = actual }
-
-        let screen = Self.screen(at: actual) ?? CGDisplayBounds(CGMainDisplayID())
-        var next = CGPoint(x: cursor.x + dx * screen.width, y: cursor.y + dy * screen.width)
-        if Self.screen(at: next) == nil {
-            next.x = min(max(next.x, screen.minX), screen.maxX - 1)
-            next.y = min(max(next.y, screen.minY), screen.maxY - 1)
-        }
-        cursor = next
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: next, mouseButton: .left)?
+    /// `place` runs 0 to 1 across the screen the cursor is on, y down.
+    func move(to place: CGPoint) {
+        let screen = Self.currentScreen
+        let point = CGPoint(x: screen.minX + place.x * (screen.width - 1), y: screen.minY + place.y * (screen.height - 1))
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
             .post(tap: .cghidEventTap)
     }
 
@@ -40,8 +30,7 @@ final class MacControl {
 
     /// Pushes the page in screen heights, y down, like a finger on a touchscreen.
     func scroll(dx: CGFloat, dy: CGFloat) {
-        let place = CGEvent(source: nil)?.location ?? cursor
-        let height = (Self.screen(at: place) ?? CGDisplayBounds(CGMainDisplayID())).height
+        let height = Self.currentScreen.height
         let x = scrollRest.x + dx * height, y = scrollRest.y + dy * height
         let whole = CGPoint(x: x.rounded(.towardZero), y: y.rounded(.towardZero))
         scrollRest = CGPoint(x: x - whole.x, y: y - whole.y)
@@ -63,9 +52,9 @@ final class MacControl {
         }
     }
 
-    private static func screen(at point: CGPoint) -> CGRect? {
-        var display = CGDirectDisplayID(), count: UInt32 = 0
-        guard CGGetDisplaysWithPoint(point, 1, &display, &count) == .success, count > 0 else { return nil }
-        return CGDisplayBounds(display)
+    private static var currentScreen: CGRect {
+        var display = CGMainDisplayID(), count: UInt32 = 0
+        if let place = CGEvent(source: nil)?.location { CGGetDisplaysWithPoint(place, 1, &display, &count) }
+        return CGDisplayBounds(count > 0 ? display : CGMainDisplayID())
     }
 }

@@ -13,8 +13,11 @@ final class AppModel {
     }
 
     private static let settingsKey = "settings"
-    private static let calibratedKey = "calibrated"
-    static var hasCalibrated: Bool { UserDefaults.standard.bool(forKey: calibratedKey) }
+    private static var savedSettings: GestureSettings? {
+        UserDefaults.standard.string(forKey: settingsKey)
+            .flatMap { try? JSONDecoder().decode(GestureSettings.self, from: Data($0.utf8)) }
+    }
+    static var hasCalibrated: Bool { savedSettings?.area != nil }
 
     private(set) var camera = CameraState.starting
     private(set) var hand: Hand?
@@ -58,10 +61,9 @@ final class AppModel {
     @ObservationIgnored private let dictation = Dictation()
 
     init() {
-        let saved = UserDefaults.standard.string(forKey: Self.settingsKey)
-            .flatMap { try? JSONDecoder().decode(GestureSettings.self, from: Data($0.utf8)) }
-        settings = saved ?? GestureSettings()
-        recognizer = GestureRecognizer(settings: saved ?? GestureSettings())
+        let saved = Self.savedSettings ?? GestureSettings()
+        settings = saved
+        recognizer = GestureRecognizer(settings: saved)
     }
 
     func start() async {
@@ -96,11 +98,19 @@ final class AppModel {
 
     func startCalibration() {
         if isOn { setOn(false) }
-        let screen = NSScreen.main?.frame.size ?? CGSize(width: 16, height: 10)
-        calibrator = Calibrator(settings: settings, screenRatio: screen.height / screen.width)
+        calibrator = Calibrator(settings: settings)
     }
 
     func cancelCalibration() { calibrator = nil }
+
+    func restartCorners() { calibrator?.restartCorners() }
+
+    /// Default sensitivity, but the calibrated corners stay.
+    func restoreDefaults() {
+        var fresh = GestureSettings()
+        fresh.area = settings.area
+        settings = fresh
+    }
 
     private func toggleDictation() {
         guard !isDictating else { return dictation.stop() }
@@ -150,7 +160,6 @@ final class AppModel {
             calibrator?.update(frame.hand)
             if let done = calibrator, done.step == .done {
                 settings = done.settings
-                UserDefaults.standard.set(true, forKey: Self.calibratedKey)
                 calibrator = nil
                 add("Calibration saved")
             }
@@ -182,12 +191,11 @@ final class AppModel {
                 clicks += 1
                 add("1 pinch: click")
             }
-        case .pointed(let dx, let dy):
-            // The camera sees you unmirrored, so flip x; screen y points down.
-            if isOn { mac.move(dx: -dx * settings.cursorSpeed, dy: -dy * settings.cursorSpeed) }
-            dot.x = min(max(dot.x - dx * settings.cursorSpeed, 0), 1)
-            dot.y = min(max(dot.y - dy * settings.cursorSpeed * 1.6, 0), 1)
+        case .pointed(let place):
+            if isOn { mac.move(to: place) }
+            dot = place
         case .scrolled(let dx, let dy):
+            // The camera sees you unmirrored, so flip x; screen y points down.
             if isOn { mac.scroll(dx: -dx * settings.scrollSpeed, dy: -dy * settings.scrollSpeed) }
             page.x -= dx * settings.scrollSpeed
             page.y -= dy * settings.scrollSpeed
