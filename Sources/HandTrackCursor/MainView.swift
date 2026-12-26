@@ -1,8 +1,8 @@
 import GestureCore
 import SwiftUI
 
-struct TunerView: View {
-    @State private var model = TunerModel()
+struct MainView: View {
+    @State private var model = AppModel()
 
     var body: some View {
         HStack(spacing: 0) {

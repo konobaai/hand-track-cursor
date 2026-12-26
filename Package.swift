@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v26)],
     targets: [
         .target(name: "GestureCore"),
-        .executableTarget(name: "HandTuner", dependencies: ["GestureCore"]),
+        .executableTarget(name: "HandTrackCursor", dependencies: ["GestureCore"]),
         .testTarget(name: "GestureCoreTests", dependencies: ["GestureCore"]),
     ]
 )

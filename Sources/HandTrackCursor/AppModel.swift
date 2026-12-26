@@ -3,7 +3,7 @@ import GestureCore
 import Observation
 
 @MainActor @Observable
-final class TunerModel {
+final class AppModel {
     enum CameraState { case starting, running, failed(String) }
 
     struct LogEntry: Identifiable {
@@ -56,7 +56,7 @@ final class TunerModel {
     func start() async {
         guard source == nil else { return }
         guard await AVCaptureDevice.requestAccess(for: .video) else {
-            camera = .failed("Camera access is off. Turn it on in System Settings > Privacy & Security > Camera, then reopen Hand Tuner.")
+            camera = .failed("Camera access is off. Turn it on in System Settings > Privacy & Security > Camera, then reopen Hand Track Cursor.")
             return
         }
         let source = HandCamera { [weak self] frame in
