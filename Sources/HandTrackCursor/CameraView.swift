@@ -34,12 +34,12 @@ struct CameraView: View {
                         let pinching = isPinching && (joint == .thumbTip || joint == .indexTip)
                         let radius: CGFloat = pinching ? 9 : 5
                         let dot = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
-                        context.fill(Path(ellipseIn: dot), with: .color(pinching ? .yellow : .green))
+                        context.fill(Path(ellipseIn: dot), with: .color(pinching ? Kit.yolk : Kit.basil))
                     }
                 }
             }
             .aspectRatio(aspect, contentMode: .fit)
-            .clipShape(.rect(cornerRadius: 12))
+            .clipShape(.rect(cornerRadius: Kit.corner))
             .accessibilityLabel(hand == nil ? "Camera, no hand found" : "Camera, hand found")
     }
 }
