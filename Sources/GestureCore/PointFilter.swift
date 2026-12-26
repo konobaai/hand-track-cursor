@@ -2,7 +2,7 @@ import CoreGraphics
 
 /// One Euro filter: smooths hard when the hand is nearly still, barely when it moves fast.
 struct PointFilter: Sendable {
-    private var value: CGPoint?
+    private(set) var value: CGPoint?
     private var speed: CGFloat = 0
     private var time = 0.0
 

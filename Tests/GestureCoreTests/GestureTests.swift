@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import GestureCore
 
@@ -104,17 +105,31 @@ private let released = makeHand([1, 2, 3])
     #expect(!events.contains { if case .tap = $0 { true } else { false } })
 }
 
-/// Total movement, or nil if any event is not of the wanted kind.
-private func total(_ events: [GestureEvent], scroll: Bool) -> CGPoint? {
+/// Total scrolling, or nil if anything else happened.
+private func scrolled(_ events: [GestureEvent]) -> CGPoint? {
     var sum = CGPoint.zero
     for event in events {
-        switch event {
-        case .scrolled(let dx, let dy) where scroll: sum.x += dx; sum.y += dy
-        case .pointed(let dx, let dy) where !scroll: sum.x += dx; sum.y += dy
-        default: return nil
-        }
+        guard case .scrolled(let dx, let dy) = event else { return nil }
+        sum.x += dx
+        sum.y += dy
     }
     return sum
+}
+
+/// Everywhere the cursor went, or nil if anything else happened.
+private func cursorPath(_ events: [GestureEvent]) -> [CGPoint]? {
+    var path: [CGPoint] = []
+    for event in events {
+        guard case .pointed(let point) = event else { return nil }
+        path.append(point)
+    }
+    return path
+}
+
+/// A pointing hand whose tracked knuckle is exactly at `place`.
+private func pointing(at place: CGPoint) -> Hand {
+    let knuckle = makeHand([1]).pointer!
+    return makeHand([1], at: CGPoint(x: (place.x - knuckle.x) / 0.25, y: (place.y - knuckle.y) / 0.25))
 }
 
 private func sweep(_ steps: Int, _ make: (CGPoint) -> Hand) -> [(Hand?, Double)] {
@@ -123,13 +138,25 @@ private func sweep(_ steps: Int, _ make: (CGPoint) -> Hand) -> [(Hand?, Double)]
 
 @Test func heldPinchScrollsAndNeverClicks() throws {
     let events = play(sweep(20) { makeHand([2, 3, 4], pinched: true, at: $0) } + [(released, 0.1)])
-    let moved = try #require(total(events, scroll: true))
+    let moved = try #require(scrolled(events))
     #expect(moved.x > 1 && moved.x < 2 && abs(moved.y) < 0.001)
 }
 
-@Test func pointingMovesTheCursorOnly() throws {
-    let moved = try #require(total(play(sweep(20) { makeHand([1], at: $0) }), scroll: false))
-    #expect(moved.x > 1.4 && moved.x < 2 && abs(moved.y) < 0.001)
+@Test func areaCornersReachScreenCorners() throws {
+    let area = GestureSettings.defaultArea
+    // The camera isn't mirrored: the user's right is the image's left.
+    let corners: [(CGPoint, CGPoint)] = [
+        (CGPoint(x: area.minX, y: area.maxY), CGPoint(x: 1, y: 0)),
+        (CGPoint(x: area.maxX, y: area.maxY), CGPoint(x: 0, y: 0)),
+        (CGPoint(x: area.maxX, y: area.minY), CGPoint(x: 0, y: 1)),
+        (CGPoint(x: area.minX, y: area.minY), CGPoint(x: 1, y: 1)),
+        (CGPoint(x: area.midX, y: area.midY), CGPoint(x: 0.5, y: 0.5)),
+        (CGPoint(x: area.minX - 1, y: area.maxY + 1), CGPoint(x: 1, y: 0)),
+    ]
+    for (place, expected) in corners {
+        let end = try #require(cursorPath(play([(pointing(at: place), 0.2)]))?.last)
+        #expect(abs(end.x - expected.x) < 0.001 && abs(end.y - expected.y) < 0.001, "\(place) went to \(end)")
+    }
 }
 
 @Test func cursorFreezesAsThePinchCloses() {
@@ -145,16 +172,18 @@ private func sweep(_ steps: Int, _ make: (CGPoint) -> Hand) -> [(Hand?, Double)]
 @Test func raisedThreeFingersScrollUp() throws {
     let raised = makeHand([1, 2, 3], at: CGPoint(x: 0, y: 1))
     let events = play([(released, 0.5), (raised, 1)]).filter { $0 != .held(.threeFingers) }
-    let moved = try #require(total(events, scroll: true))
+    let moved = try #require(scrolled(events))
     #expect(moved.y < -1 && moved.x == 0)
 }
 
-@Test func smoothingCalmsAJitteryHand() {
+@Test func smoothingCalmsAJitteryHand() throws {
     let jitter = (0..<60).map { i in
         (Optional(makeHand([1], at: CGPoint(x: i % 2 == 0 ? 0.02 : 0, y: 0))), 1.0 / 30)
     }
-    let largest = play(jitter).map { if case .pointed(let dx, _) = $0 { abs(dx) } else { 1 } }.max() ?? 1
-    #expect(largest < 0.012)
+    let xs = try #require(cursorPath(play(jitter))).map(\.x)
+    let largest = zip(xs, xs.dropFirst()).map { abs($0 - $1) }.max() ?? 1
+    // Unsmoothed, each frame would jump by this much.
+    #expect(largest < 0.02 * 0.25 / GestureSettings.defaultArea.width * 0.6)
 }
 
 @Test func losingTheHandMidPinchIsNotATap() {
@@ -167,31 +196,71 @@ private func sweep(_ steps: Int, _ make: (CGPoint) -> Hand) -> [(Hand?, Double)]
     #expect(play([(open, 1), (makeHand(), 0.4), (open, 1)]) == [.held(.fullHand), .held(.fullHand)])
 }
 
-@Test func calibrationFitsTheHand() {
-    var calibrator = Calibrator(settings: .init(), screenRatio: 0.65)
+/// A calibrator that has finished the hand shapes and waits for corners.
+private func calibratorAtCorners() -> Calibrator {
+    var calibrator = Calibrator(settings: .init())
     for _ in 0..<60 { calibrator.update(makeHand()) }
     #expect(calibrator.step == .fullHand && calibrator.progress == 0)
-
     for _ in 0..<30 { calibrator.update(open) }
     #expect(calibrator.step == .pinch)
     for _ in 0..<60 { calibrator.update(open) }
     #expect(calibrator.step == .pinch && calibrator.progress == 0)
-
     for _ in 0..<30 { calibrator.update(pinched) }
-    #expect(calibrator.step == .reach)
-    for _ in 0..<300 { calibrator.update(makeHand([1])) }
-    #expect(calibrator.step == .reach)
+    #expect(calibrator.step == .corners)
+    return calibrator
+}
 
-    for i in 0..<600 where calibrator.step == .reach {
-        let angle = Double(i) / 40 * 2 * .pi
-        calibrator.update(makeHand([1], at: CGPoint(x: 1.5 * cos(angle), y: sin(angle))))
+private let upperRight = CGPoint(x: 0.5, y: 0.9), upperLeft = CGPoint(x: 1.3, y: 0.92)
+private let lowerLeft = CGPoint(x: 1.32, y: 0.4), lowerRight = CGPoint(x: 0.48, y: 0.38)
+
+@Test func calibrationFitsTheHand() {
+    var calibrator = calibratorAtCorners()
+    for (i, corner) in [upperRight, upperLeft, lowerLeft, lowerRight].enumerated() {
+        #expect(calibrator.corners.count == i)
+        // Resting far longer than needed must not count the same corner twice.
+        for _ in 0..<90 { calibrator.update(pointing(at: corner)) }
     }
     #expect(calibrator.step == .done)
 
     let fitted = calibrator.settings
     #expect(fitted.pinchClose < fitted.pinchOpen)
-    #expect(fitted.cursorSpeed > 0.3 && fitted.cursorSpeed < 0.6)
     #expect(HandReading(open, settings: fitted).pose == .fullHand)
     #expect(HandReading(pinched, settings: fitted).pose == .pinch)
     #expect(HandReading(makeHand([1]), settings: fitted).pose == .point)
+    let corner = fitted.screenPoint(upperRight)
+    #expect(corner.x > 0.97 && corner.y < 0.03)
+}
+
+@Test func movingHandSetsNoCorner() {
+    var calibrator = calibratorAtCorners()
+    for i in 0..<300 {
+        let angle = Double(i) / 40 * 2 * .pi
+        calibrator.update(pointing(at: CGPoint(x: 0.9 + 0.4 * cos(angle), y: 0.6 + 0.25 * sin(angle))))
+    }
+    #expect(calibrator.corners.isEmpty)
+}
+
+@Test func crookedCornersStartOver() {
+    var calibrator = calibratorAtCorners()
+    let accidental = CGPoint(x: 0.9, y: 0.6)
+    for corner in [accidental, upperLeft, lowerLeft, lowerRight] {
+        for _ in 0..<30 { calibrator.update(pointing(at: corner)) }
+    }
+    #expect(calibrator.step == .corners && calibrator.corners.isEmpty && calibrator.cornersMissed)
+    #expect(calibrator.settings.area == nil)
+}
+
+@Test func settingsSavedBeforeCornersStillLoad() throws {
+    var old = GestureSettings()
+    old.pinchClose = 0.31
+    let json = try JSONEncoder().encode(old)
+    #expect(!String(decoding: json, as: UTF8.self).contains("area"))
+    #expect(try JSONDecoder().decode(GestureSettings.self, from: json).pinchClose == 0.31)
+}
+
+@Test func resizingTheAreaKeepsItsCenterAndShape() {
+    var settings = GestureSettings()
+    let old = GestureSettings.defaultArea
+    settings.areaWidth = old.width / 2
+    #expect(settings.area == CGRect(x: old.midX - old.width / 4, y: old.midY - old.height / 4, width: old.width / 2, height: old.height / 2))
 }

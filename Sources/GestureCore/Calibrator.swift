@@ -2,28 +2,27 @@ import CoreGraphics
 
 /// Fits the settings to one person's hand, a step at a time.
 public struct Calibrator: Sendable {
-    public enum Step: Int, CaseIterable, Sendable { case fullHand, pinch, reach, done }
+    public enum Step: Int, CaseIterable, Sendable { case fullHand, pinch, corners, done }
 
     public private(set) var step = Step.fullHand
     /// 0 to 1 within the current step.
     public private(set) var progress = 0.0
     public private(set) var settings: GestureSettings
 
-    /// Screen height divided by width.
-    private let screenRatio: CGFloat
+    /// Set so far, in order: upper right, upper left, lower left, lower right, as the user sees them.
+    public private(set) var corners: [CGPoint] = []
+    /// The last four corners didn't make a rectangle, so they have to be redone.
+    public private(set) var cornersMissed = false
+
     private var straightness: [CGFloat] = []
     private var openGap: [CGFloat] = []
     private var closedGap: [CGFloat] = []
-    private var xs: [CGFloat] = []
-    private var ys: [CGFloat] = []
-    private var sweeps = 0
+    private var steady: [CGPoint] = []
 
     private static let samples = 30
-    private static let sweepSamples = 120
 
-    public init(settings: GestureSettings, screenRatio: CGFloat) {
+    public init(settings: GestureSettings) {
         self.settings = settings
-        self.screenRatio = screenRatio
     }
 
     /// Frames that don't show the requested pose are ignored, so progress just waits.
@@ -42,15 +41,12 @@ public struct Calibrator: Sendable {
             guard gap < median(openGap) * 0.4, let reach = hand.distance(.indexTip, .indexMCP), reach > size * 0.35 else { return }
             closedGap.append(gap)
             advance(closedGap.count, of: Self.samples)
-        case .reach:
-            guard HandReading(hand, settings: settings).pose == .point, let knuckle = hand.points[.indexMCP] else { return }
-            xs.append(knuckle.x / size)
-            ys.append(knuckle.y / size)
-            // Resting isn't reaching: the countdown starts after one hand of sideways travel.
-            let travel = min(width(xs), 1)
-            if travel >= 1 { sweeps += 1 }
-            progress = 0.2 * Double(travel) + 0.8 * Double(sweeps) / Double(Self.sweepSamples)
-            if sweeps >= Self.sweepSamples { finish() }
+        case .corners:
+            guard HandReading(hand, settings: settings).pose == .point, let point = hand.pointer else {
+                steady = []
+                return
+            }
+            addCorner(from: point, size: size)
         case .done: break
         }
     }
@@ -67,22 +63,65 @@ public struct Calibrator: Sendable {
             let closed = median(closedGap), span = median(openGap) - closed
             settings.pinchClose = clamp(closed + span * 0.2, 0.15...0.45)
             settings.pinchOpen = clamp(closed + span * 0.35, settings.pinchClose + 0.08...0.7)
-            step = .reach
+            step = .corners
+        }
+    }
+
+    /// A corner counts once the hand rests there, far enough from the last one in the right direction.
+    private mutating func addCorner(from point: CGPoint, size: CGFloat) {
+        guard isNextCorner(point, size: size) else {
+            steady = []
+            progress = Double(corners.count) / 4
+            return
+        }
+        steady.append(point)
+        if steady.count > Self.samples { steady.removeFirst() }
+        let xs = steady.map(\.x), ys = steady.map(\.y)
+        let isResting = xs.max()! - xs.min()! < size * 0.2 && ys.max()! - ys.min()! < size * 0.2
+        guard isResting else {
+            steady = [point]
+            progress = Double(corners.count) / 4
+            return
+        }
+        progress = (Double(corners.count) + Double(steady.count) / Double(Self.samples)) / 4
+        guard steady.count == Self.samples else { return }
+        corners.append(CGPoint(x: median(xs), y: median(ys)))
+        steady = []
+        cornersMissed = false
+        if corners.count == 4 { finish() }
+    }
+
+    // The camera image is unmirrored, so the user's left is a larger x.
+    private func isNextCorner(_ point: CGPoint, size: CGFloat) -> Bool {
+        guard let last = corners.last else { return true }
+        return switch corners.count {
+        case 1: point.x - last.x > size
+        case 2: last.y - point.y > size * 0.6
+        default: last.x - point.x > size
         }
     }
 
     private mutating func finish() {
-        // One comfortable sweep should cross the whole screen, both ways.
-        let across = 1 / width(xs)
-        let down = screenRatio / max(width(ys), 0.5)
-        settings.cursorSpeed = clamp(max(across, down), 0.1...1.5)
+        let right = (corners[0].x + corners[3].x) / 2, left = (corners[1].x + corners[2].x) / 2
+        let top = (corners[0].y + corners[1].y) / 2, bottom = (corners[2].y + corners[3].y) / 2
+        let area = CGRect(x: right, y: bottom, width: left - right, height: top - bottom)
+        // Reject shapes that are nowhere near a rectangle, such as a first corner set by accident.
+        let slantX = max(abs(corners[0].x - corners[3].x), abs(corners[1].x - corners[2].x))
+        let slantY = max(abs(corners[0].y - corners[1].y), abs(corners[2].y - corners[3].y))
+        guard left > right, top > bottom, slantX < area.width * 0.4, slantY < area.height * 0.4 else {
+            restartCorners()
+            cornersMissed = true
+            return
+        }
+        settings.area = area
         step = .done
     }
 
-    /// Range without the few most extreme samples, so one bad frame can't skew it.
-    private func width(_ values: [CGFloat]) -> CGFloat {
-        let sorted = values.sorted(), cut = min(sorted.count / 20, 3)
-        return sorted[sorted.count - 1 - cut] - sorted[cut]
+    public mutating func restartCorners() {
+        corners = []
+        steady = []
+        cornersMissed = false
+        progress = 0
     }
 
     private func median(_ values: [CGFloat]) -> CGFloat { values.sorted()[values.count / 2] }

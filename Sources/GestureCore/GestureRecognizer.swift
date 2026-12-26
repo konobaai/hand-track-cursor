@@ -11,14 +11,33 @@ public struct GestureSettings: Codable, Equatable, Sendable {
     public var tapGap = 0.40
     public var tapMovement = 0.15
     public var requirePalm = true
-    /// Screen widths the cursor travels per hand size moved.
-    public var cursorSpeed = 0.4
+    /// Where the hand points to reach the screen's edges, in `Hand` coordinates. Nil until calibrated.
+    public var area: CGRect?
     /// Screen heights the page travels per hand size moved.
     public var scrollSpeed = 0.8
     /// 0 follows the hand exactly, 1 is smoothest but lags most.
     public var steadiness = 0.6
 
     public init() {}
+
+    public static let defaultArea = CGRect(x: 0.45, y: 0.3, width: 0.88, height: 0.55)
+
+    /// Resizes the area around its center. Smaller means a faster cursor.
+    public var areaWidth: Double {
+        get { (area ?? Self.defaultArea).width }
+        set {
+            let old = area ?? Self.defaultArea
+            let height = old.height * newValue / old.width
+            area = CGRect(x: old.midX - newValue / 2, y: old.midY - height / 2, width: newValue, height: height)
+        }
+    }
+
+    /// 0 to 1 across the screen, y down, stopping at the edges. The camera isn't mirrored, so x flips.
+    func screenPoint(_ point: CGPoint) -> CGPoint {
+        let area = area ?? Self.defaultArea
+        return CGPoint(x: min(max((area.maxX - point.x) / area.width, 0), 1),
+                       y: min(max((area.maxY - point.y) / area.height, 0), 1))
+    }
 }
 
 public enum Pose: Sendable { case none, fullHand, point, cheese, threeFingers, pinch }
@@ -28,8 +47,8 @@ public enum GestureEvent: Equatable, Sendable {
     case held(Pose)
     /// `count` is 1 for a single tap, 2 when a second tap follows quickly.
     case tap(count: Int)
-    /// Index finger movement, in hand sizes, y up.
-    case pointed(dx: CGFloat, dy: CGFloat)
+    /// Where the hand points on the screen, 0 to 1 both ways, y down.
+    case pointed(CGPoint)
     /// How far to push the page, in hand sizes, y up.
     case scrolled(dx: CGFloat, dy: CGFloat)
 }
@@ -88,6 +107,9 @@ extension Hand {
     var size: CGFloat? {
         distance(.wrist, .middleMCP).flatMap { $0 > 0.01 ? $0 : nil }
     }
+
+    /// What steers the cursor. The knuckle stays put while the fingertip bends into a pinch, so clicks don't slip.
+    public var pointer: CGPoint? { points[.indexMCP] }
 
     /// About 1.3 for a straight finger, below 1 for a curled one.
     func straightness(_ tip: HandJoint, _ pip: HandJoint) -> CGFloat? {
@@ -190,16 +212,15 @@ public struct GestureRecognizer: Sendable {
     }
 
     private mutating func updatePointer(_ hand: Hand?, at time: Double) -> [GestureEvent] {
-        // The knuckle stays put while the fingertip bends into a pinch, so clicks don't slip.
-        guard let hand, let size = hand.size, reading.pose == .point, let knuckle = hand.points[.indexMCP] else {
+        guard let hand, let size = hand.size, reading.pose == .point, let point = hand.pointer else {
             if time - pointerSeen > Self.dropout { pointer = PointFilter() }
             return []
         }
         pointerSeen = time
-        let move = pointer.move(to: knuckle, size: size, at: time, steadiness: settings.steadiness)
+        _ = pointer.move(to: point, size: size, at: time, steadiness: settings.steadiness)
         // Freeze as the thumb closes in: a click is probably coming.
         if let ratio = reading.pinchRatio, ratio < settings.pinchOpen { return [] }
-        return [.pointed(dx: move.x, dy: move.y)]
+        return [.pointed(settings.screenPoint(pointer.value ?? point))]
     }
 
     /// Works like a joystick: raise the hand to scroll up, lower it to scroll down.
