@@ -7,5 +7,6 @@ let package = Package(
     targets: [
         .target(name: "GestureCore"),
         .executableTarget(name: "HandTuner", dependencies: ["GestureCore"]),
+        .testTarget(name: "GestureCoreTests", dependencies: ["GestureCore"]),
     ]
 )
