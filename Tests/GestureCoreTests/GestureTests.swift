@@ -166,3 +166,32 @@ private func sweep(_ steps: Int, _ make: (CGPoint) -> Hand) -> [(Hand?, Double)]
     #expect(play([(open, 1), (nil, 0.07), (open, 1)]) == [.held(.fullHand)])
     #expect(play([(open, 1), (makeHand(), 0.4), (open, 1)]) == [.held(.fullHand), .held(.fullHand)])
 }
+
+@Test func calibrationFitsTheHand() {
+    var calibrator = Calibrator(settings: .init(), screenRatio: 0.65)
+    for _ in 0..<60 { calibrator.update(makeHand()) }
+    #expect(calibrator.step == .fullHand && calibrator.progress == 0)
+
+    for _ in 0..<30 { calibrator.update(open) }
+    #expect(calibrator.step == .pinch)
+    for _ in 0..<60 { calibrator.update(open) }
+    #expect(calibrator.step == .pinch && calibrator.progress == 0)
+
+    for _ in 0..<30 { calibrator.update(pinched) }
+    #expect(calibrator.step == .reach)
+    for _ in 0..<300 { calibrator.update(makeHand([1])) }
+    #expect(calibrator.step == .reach)
+
+    for i in 0..<600 where calibrator.step == .reach {
+        let angle = Double(i) / 40 * 2 * .pi
+        calibrator.update(makeHand([1], at: CGPoint(x: 1.5 * cos(angle), y: sin(angle))))
+    }
+    #expect(calibrator.step == .done)
+
+    let fitted = calibrator.settings
+    #expect(fitted.pinchClose < fitted.pinchOpen)
+    #expect(fitted.cursorSpeed > 0.3 && fitted.cursorSpeed < 0.6)
+    #expect(HandReading(open, settings: fitted).pose == .fullHand)
+    #expect(HandReading(pinched, settings: fitted).pose == .pinch)
+    #expect(HandReading(makeHand([1]), settings: fitted).pose == .point)
+}
