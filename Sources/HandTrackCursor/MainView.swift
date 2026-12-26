@@ -62,7 +62,8 @@ struct MainView: View {
         case .running:
             if let session = model.session {
                 CameraView(session: session, hand: model.hand, aspect: model.aspect,
-                           isPinching: model.reading.pose == .pinch)
+                           isPinching: model.reading.pose == .pinch, area: model.settings.area,
+                           corners: model.calibrator?.corners)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -124,7 +125,7 @@ struct CalibrateView: View {
     private static let steps: [(Calibrator.Step, String, String)] = [
         (.fullHand, "Show your full hand", "Palm to the camera, all fingers up. Sit where you normally eat."),
         (.pinch, "Pinch and hold", "Touch your thumb to your index finger."),
-        (.reach, "Point and sweep", "With only your index finger up, circle as far as feels comfortable, left to right and up to down."),
+        (.corners, "Point to four corners", "With only your index finger up, mark the edges of your screen. Hold still at each corner."),
     ]
 
     var body: some View {
@@ -134,10 +135,10 @@ struct CalibrateView: View {
                     row(step, title, detail)
                 }
                 if model.calibrator == nil {
-                    Button(AppModel.hasCalibrated ? "Calibrate again" : "Start calibration", action: model.startCalibration)
+                    Button(model.settings.area != nil ? "Calibrate again" : "Start calibration", action: model.startCalibration)
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
-                    if AppModel.hasCalibrated {
+                    if model.settings.area != nil {
                         Label("Calibration saved. Fine-tune it in Tune.", systemImage: "checkmark.circle.fill")
                             .font(Kit.note).foregroundStyle(Kit.basil)
                     }
@@ -162,11 +163,48 @@ struct CalibrateView: View {
                 Text(title).font(Kit.heading)
                 Text(detail).font(Kit.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if isNow { ProgressView(value: model.calibrator?.progress ?? 0) }
+                if isNow, step == .corners, let calibrator = model.calibrator {
+                    CornerGuide(done: calibrator.corners.count)
+                    if calibrator.cornersMissed {
+                        ProblemNote(text: "Those corners didn't make a rectangle. Start again at the upper right.")
+                    }
+                    Button("Redo corners", action: model.restartCorners).disabled(calibrator.corners.isEmpty)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Kit.Space.medium)
         .background(isNow ? Kit.surface : .clear, in: .rect(cornerRadius: Kit.corner))
+    }
+}
+
+/// Shows which corner to point at next, as the user sees their screen.
+private struct CornerGuide: View {
+    let done: Int
+
+    private static let corners: [(String, Alignment)] = [
+        ("upper right", .topTrailing), ("upper left", .topLeading),
+        ("lower left", .bottomLeading), ("lower right", .bottomTrailing),
+    ]
+
+    var body: some View {
+        let next = Self.corners[min(done, 3)].0
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            Text("Point to the \(next)").font(Kit.heading)
+            ZStack {
+                RoundedRectangle(cornerRadius: Kit.corner).strokeBorder(Kit.basil, lineWidth: 2).padding(Kit.Space.medium)
+                ForEach(0..<4) { i in
+                    Image(systemName: i < done ? "checkmark.circle.fill" : "\(i + 1).circle.fill")
+                        .font(Kit.title)
+                        .foregroundStyle(i == done ? Kit.ink : .white, i == done ? Kit.yolk : i < done ? Kit.basil : .gray)
+                        .symbolRenderingMode(.palette)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: Self.corners[i].1)
+                }
+            }
+            .frame(height: 120)
+            .accessibilityElement()
+            .accessibilityLabel("\(done) of 4 corners set")
+        }
     }
 }
 
@@ -176,7 +214,10 @@ struct TuneView: View {
     var body: some View {
         Form {
             Section("Movement") {
-                slider("Cursor speed", \.cursorSpeed, 0.1...1.5)
+                slider("Pointing area", \.areaWidth, 0.2...1.7)
+                    .disabled(model.settings.area == nil)
+                Text(model.settings.area == nil ? "Calibrate first to set your corners." : "Smaller makes the cursor faster.")
+                    .font(Kit.note).foregroundStyle(.secondary)
                 slider("Scroll speed", \.scrollSpeed, 0.2...3)
                 slider("Steadiness", \.steadiness, 0...1)
             }
@@ -194,7 +235,7 @@ struct TuneView: View {
                 Toggle("Full hand needs palm to camera", isOn: $model.settings.requirePalm)
             }
             Section {
-                Button("Restore defaults") { model.settings = GestureSettings() }
+                Button("Restore defaults", action: model.restoreDefaults)
             }
             Section("Camera") {
                 LabeledContent("Fingers up", value: fingersUp)
