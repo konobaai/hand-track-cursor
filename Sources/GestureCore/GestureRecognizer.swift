@@ -1,0 +1,186 @@
+import CoreGraphics
+
+/// Distances are in hand sizes (wrist to middle knuckle), times in seconds.
+public struct GestureSettings: Codable, Equatable, Sendable {
+    public var pinchClose = 0.25
+    public var pinchOpen = 0.40
+    public var fingerStraight = 1.15
+    public var palmHold = 0.7
+    public var poseHold = 0.25
+    public var tapLength = 0.35
+    public var tapGap = 0.40
+    public var tapMovement = 0.15
+    public var requirePalm = true
+
+    public init() {}
+}
+
+public enum Pose: Sendable { case none, fullHand, cheese, threeFingers, pinch }
+
+public enum GestureEvent: Equatable, Sendable {
+    /// Fires once per hold; the pose must be dropped before it can fire again.
+    case held(Pose)
+    /// `count` is 1 for a single tap, 2 when a second tap follows quickly.
+    case tap(count: Int)
+    /// Movement while pinched, in hand sizes.
+    case moved(dx: CGFloat, dy: CGFloat)
+}
+
+/// What one frame shows.
+public struct HandReading: Equatable, Sendable {
+    public var pose = Pose.none
+    public var pinchRatio: CGFloat?
+    public var palmFacing: Bool?
+    public var thumb = false
+    public var index = false
+    public var middle = false
+    public var ring = false
+    public var little = false
+
+    public init() {}
+
+    public init(_ hand: Hand, settings: GestureSettings, wasPinching: Bool = false) {
+        guard let size = hand.size else { return }
+
+        func straight(_ tip: HandJoint, _ pip: HandJoint) -> Bool {
+            guard let t = hand.distance(.wrist, tip), let p = hand.distance(.wrist, pip) else { return false }
+            return t > p * settings.fingerStraight
+        }
+        index = straight(.indexTip, .indexPIP)
+        middle = straight(.middleTip, .middlePIP)
+        ring = straight(.ringTip, .ringPIP)
+        little = straight(.littleTip, .littlePIP)
+        if let tip = hand.distance(.littleMCP, .thumbTip), let joint = hand.distance(.littleMCP, .thumbIP) {
+            thumb = tip > joint
+        }
+        palmFacing = hand.palmFacing
+        pinchRatio = hand.distance(.thumbTip, .indexTip).map { $0 / size }
+
+        // A fist also puts thumb and index together, but tucked against the knuckle.
+        // Both limits are looser once pinched, so the pinch doesn't flicker.
+        let limit = wasPinching ? max(settings.pinchOpen, settings.pinchClose) : settings.pinchClose
+        if let pinchRatio, pinchRatio < limit,
+           let reach = hand.distance(.indexTip, .indexMCP), reach > size * (wasPinching ? 0.25 : 0.35) {
+            pose = .pinch
+            return
+        }
+
+        switch (index, middle, ring, little) {
+        case (true, true, true, true) where thumb && (palmFacing == true || !settings.requirePalm):
+            pose = .fullHand
+        case (true, true, false, false): pose = .cheese
+        case (true, true, true, false): pose = .threeFingers
+        default: pose = .none
+        }
+    }
+}
+
+extension Hand {
+    /// Wrist to middle knuckle, so gestures work at any distance from the camera.
+    var size: CGFloat? {
+        distance(.wrist, .middleMCP).flatMap { $0 > 0.01 ? $0 : nil }
+    }
+
+    /// Nil when the camera can't tell which hand it is.
+    var palmFacing: Bool? {
+        guard let side, let wrist = points[.wrist],
+              let index = points[.indexMCP], let little = points[.littleMCP] else { return nil }
+        let cross = (index.x - wrist.x) * (little.y - wrist.y) - (index.y - wrist.y) * (little.x - wrist.x)
+        return side == .right ? cross > 0 : cross < 0
+    }
+
+    var pinchPoint: CGPoint? {
+        guard let a = points[.thumbTip], let b = points[.indexTip] else { return nil }
+        return CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+    }
+}
+
+/// Turns a stream of hands into gesture events.
+public struct GestureRecognizer: Sendable {
+    public var settings: GestureSettings
+    public private(set) var reading = HandReading()
+    public var isPinching: Bool { pinch != nil }
+
+    private struct Pinch {
+        var start: Double
+        var origin: CGPoint
+        var last: CGPoint
+        var dragging = false
+    }
+
+    // Tracking often drops out for a frame or two; ignore gaps shorter than this.
+    private static let dropout = 0.1
+
+    private var pinch: Pinch?
+    private var pinchSeen = 0.0
+    private var lastTapEnd: Double?
+
+    private var pose = Pose.none
+    private var poseSince = 0.0
+    private var poseSeen = 0.0
+    private var poseFired = false
+
+    public init(settings: GestureSettings = .init()) {
+        self.settings = settings
+    }
+
+    public mutating func update(_ hand: Hand?, at time: Double) -> [GestureEvent] {
+        reading = hand.map { HandReading($0, settings: settings, wasPinching: isPinching) } ?? HandReading()
+        return updatePinch(hand, at: time) + updateHold(at: time)
+    }
+
+    private mutating func updatePinch(_ hand: Hand?, at time: Double) -> [GestureEvent] {
+        guard let hand, let size = hand.size, let point = hand.pinchPoint else {
+            // Losing the hand is not a release, so it never counts as a tap.
+            if time - pinchSeen > Self.dropout { pinch = nil }
+            return []
+        }
+        pinchSeen = time
+
+        guard reading.pose == .pinch else {
+            guard let ended = pinch else { return [] }
+            pinch = nil
+            guard !ended.dragging, time - ended.start <= settings.tapLength else {
+                lastTapEnd = nil
+                return []
+            }
+            if let last = lastTapEnd, ended.start - last <= settings.tapGap {
+                lastTapEnd = nil
+                return [.tap(count: 2)]
+            }
+            lastTapEnd = time
+            return [.tap(count: 1)]
+        }
+
+        guard var current = pinch else {
+            pinch = Pinch(start: time, origin: point, last: point)
+            return []
+        }
+        defer { pinch = current }
+        if !current.dragging {
+            // Hold still until this is clearly not a tap, so clicks land where you aimed.
+            let travelled = hypot(point.x - current.origin.x, point.y - current.origin.y) / size
+            current.dragging = travelled > settings.tapMovement || time - current.start > settings.tapLength
+            current.last = point
+            return []
+        }
+        let move = GestureEvent.moved(dx: (point.x - current.last.x) / size, dy: (point.y - current.last.y) / size)
+        current.last = point
+        return [move]
+    }
+
+    private mutating func updateHold(at time: Double) -> [GestureEvent] {
+        if reading.pose == pose {
+            poseSeen = time
+        } else if time - poseSeen > Self.dropout {
+            pose = reading.pose
+            poseSince = time
+            poseSeen = time
+            poseFired = false
+        }
+        guard reading.pose == pose, pose != .none, pose != .pinch, !poseFired,
+              time - poseSince >= (pose == .fullHand ? settings.palmHold : settings.poseHold) else { return [] }
+        poseFired = true
+        return [.held(pose)]
+    }
+}
