@@ -19,4 +19,4 @@ Needs macOS 26 or later and Xcode.
 ./build.sh && open "build/Hand Track Cursor.app"
 ```
 
-Allow the camera, then follow the calibration steps. Starting control asks for Accessibility, and dictation asks for the microphone. Change speeds and sensitivity any time from the menu bar hand icon > Calibrate and tune.
+Allow the camera, then follow the calibration steps. Starting control asks for Accessibility, and dictation asks for the microphone. Change speeds and sensitivity any time from the menu bar icon > Calibrate and tune.

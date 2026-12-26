@@ -38,11 +38,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 private struct MenuIcon: View {
     let model: AppModel
 
+    private static let on = icon("MenuOn")
+    private static let off = icon("MenuOff")
+
+    private static func icon(_ name: String) -> NSImage {
+        let image = Bundle.main.image(forResource: name) ?? NSImage()
+        // A template follows the menu bar's light or dark color.
+        image.isTemplate = true
+        return image
+    }
+
     var body: some View {
         if model.isDictating {
             Image(systemName: "mic.fill").accessibilityLabel("Hand Track Cursor, dictating")
         } else {
-            Image(systemName: model.isOn ? "hand.raised.fill" : "hand.raised")
+            Image(nsImage: model.isOn ? Self.on : Self.off)
                 .accessibilityLabel(model.isOn ? "Hand Track Cursor, on" : "Hand Track Cursor, off")
         }
     }
