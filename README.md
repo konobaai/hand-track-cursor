@@ -97,3 +97,7 @@ swift test
 | `Tests` | Tests using simulated hand positions |
 
 Built with Vision (hand tracking), AVFoundation (camera), Speech (dictation), Core Graphics (cursor and typing) and SwiftUI.
+
+## License
+
+[MIT](LICENSE)
